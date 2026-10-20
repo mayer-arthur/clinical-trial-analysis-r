@@ -1,0 +1,451 @@
+---
+title: "Survival Analysis of the Veterans Administration Lung Cancer Trial"
+author: "Arthur Mayer"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-tools: true
+    number-sections: true
+execute:
+  warning: false
+  message: false
+  echo: true
+---
+
+# Introduction
+
+Survival analysis is commonly used in clinical research when the outcome of interest is the time until an event occurs.
+
+In this project, data from the Veterans Administration Lung Cancer Trial are analyzed using several standard survival analysis methods.
+
+The primary objective is to compare survival between the **standard treatment** and **test treatment** groups.
+
+The analysis includes:
+
+- Descriptive statistics
+- Kaplan-Meier survival estimation
+- Log-rank testing
+- Cox proportional hazards regression
+- Proportional hazards diagnostics
+- Multivariable adjusted Cox regression
+
+
+# Data
+
+The analysis uses the `veteran` dataset from the R `survival` package.
+
+The dataset includes information on patients with advanced lung cancer, including:
+
+- Treatment group
+- Survival time
+- Event status
+- Age
+- Karnofsky performance score
+- Cancer cell type
+- Time since diagnosis
+- Prior therapy
+
+
+# Data Preparation
+
+```{r}
+#============================================================
+#STEP 1 - LOAD PACKAGE AND DATA
+#============================================================
+
+library(survival)
+
+data(veteran, package = "survival")
+
+veteran_data <- veteran
+
+
+#============================================================
+#STEP 2 - CLEAN AND LABEL VARIABLES
+#============================================================
+
+veteran_data$treatment <- factor(
+  veteran_data$trt,
+  levels = c(1, 2),
+  labels = c("Standard treatment", "Test treatment")
+)
+
+veteran_data$event <- veteran_data$status
+
+veteran_data$celltype <- factor(veteran_data$celltype)
+
+veteran_data$prior_therapy <- factor(
+  veteran_data$prior,
+  levels = c(0, 10),
+  labels = c("No", "Yes")
+)
+
+
+#============================================================
+#STEP 3 - VERIFY DATA
+#============================================================
+
+head(veteran_data)
+
+dim(veteran_data)
+
+colSums(is.na(veteran_data))
+
+table(veteran_data$treatment)
+
+table(veteran_data$event)
+```
+
+The event indicator is coded as:
+
+- `0` = censored
+- `1` = death
+
+
+# Descriptive Analysis
+
+Basic patient characteristics are summarized by treatment group.
+
+This provides an overview of the study population before survival modeling.
+
+```{r}
+#============================================================
+#STEP 4 - DESCRIPTIVE STATISTICS
+#============================================================
+
+descriptive_table <- data.frame(
+  Treatment = levels(veteran_data$treatment),
+  
+  N = as.numeric(
+    table(veteran_data$treatment)
+  ),
+  
+  Deaths = as.numeric(
+    tapply(
+      veteran_data$event,
+      veteran_data$treatment,
+      sum
+    )
+  ),
+  
+  Mean_Age = as.numeric(
+    tapply(
+      veteran_data$age,
+      veteran_data$treatment,
+      mean
+    )
+  ),
+  
+  Mean_Karnofsky = as.numeric(
+    tapply(
+      veteran_data$karno,
+      veteran_data$treatment,
+      mean
+    )
+  ),
+  
+  Median_Observed_Time = as.numeric(
+    tapply(
+      veteran_data$time,
+      veteran_data$treatment,
+      median
+    )
+  )
+)
+
+descriptive_table$Mean_Age <-
+  round(descriptive_table$Mean_Age, 1)
+
+descriptive_table$Mean_Karnofsky <-
+  round(descriptive_table$Mean_Karnofsky, 1)
+
+knitr::kable(
+  descriptive_table,
+  caption = "Descriptive characteristics by treatment group"
+)
+```
+
+
+# Kaplan-Meier Survival Analysis
+
+The Kaplan-Meier estimator is used to estimate the survival function over time.
+
+Separate survival curves are estimated for the two treatment groups.
+
+```{r}
+#============================================================
+#STEP 5 - CREATE SURVIVAL OBJECT
+#============================================================
+
+surv_object <- with(
+  veteran_data,
+  Surv(
+    time = time,
+    event = event
+  )
+)
+
+
+#============================================================
+#STEP 6 - FIT KAPLAN-MEIER MODEL
+#============================================================
+
+km_fit <- survfit(
+  Surv(time, event) ~ treatment,
+  data = veteran_data
+)
+
+km_fit
+```
+
+## Kaplan-Meier Curves
+
+```{r}
+#============================================================
+#STEP 7 - PLOT KAPLAN-MEIER CURVES
+#============================================================
+
+plot(
+  km_fit,
+  xlab = "Time (days)",
+  ylab = "Survival Probability",
+  main = "Kaplan-Meier Survival Curves by Treatment Group",
+  lty = c(1, 2),
+  lwd = 2,
+  mark.time = TRUE
+)
+
+legend(
+  "topright",
+  legend = levels(veteran_data$treatment),
+  lty = c(1, 2),
+  lwd = 2,
+  bty = "n"
+)
+```
+
+The Kaplan-Meier curves provide a visual comparison of survival over time between patients receiving the standard treatment and those receiving the test treatment.
+
+
+# Log-Rank Test
+
+The log-rank test formally compares the survival distributions between the two treatment groups.
+
+The null hypothesis is:
+
+$$
+H_0: \text{The survival distributions are the same in both treatment groups}
+$$
+
+```{r}
+#============================================================
+#STEP 8 - LOG-RANK TEST
+#============================================================
+
+logrank_test <- survdiff(
+  Surv(time, event) ~ treatment,
+  data = veteran_data
+)
+
+logrank_p <- pchisq(
+  logrank_test$chisq,
+  df = length(logrank_test$n) - 1,
+  lower.tail = FALSE
+)
+
+logrank_test
+
+logrank_p
+```
+
+The log-rank test p-value is **`r round(logrank_p, 4)`**.
+
+
+# Cox Proportional Hazards Model
+
+The Cox proportional hazards model is used to estimate the association between treatment and the hazard of death.
+
+The primary measure of association is the **hazard ratio**.
+
+A hazard ratio:
+
+- Below 1 suggests a lower hazard in the test treatment group
+- Above 1 suggests a higher hazard in the test treatment group
+- Equal to 1 suggests no difference in hazard
+
+
+## Unadjusted Cox Model
+
+```{r}
+#============================================================
+#STEP 9 - FIT UNADJUSTED COX MODEL
+#============================================================
+
+cox_model <- coxph(
+  Surv(time, event) ~ treatment,
+  data = veteran_data
+)
+
+summary(cox_model)
+```
+
+
+## Hazard Ratio and Confidence Interval
+
+```{r}
+#============================================================
+#STEP 10 - EXTRACT COX RESULTS
+#============================================================
+
+cox_summary <- summary(cox_model)
+
+hr <- cox_summary$conf.int[
+  1,
+  "exp(coef)"
+]
+
+lower_ci <- cox_summary$conf.int[
+  1,
+  "lower .95"
+]
+
+upper_ci <- cox_summary$conf.int[
+  1,
+  "upper .95"
+]
+
+cox_p <- cox_summary$coefficients[
+  1,
+  "Pr(>|z|)"
+]
+
+cox_results <- data.frame(
+  Comparison = "Test treatment vs Standard treatment",
+  Hazard_Ratio = round(hr, 3),
+  Lower_95_CI = round(lower_ci, 3),
+  Upper_95_CI = round(upper_ci, 3),
+  P_Value = round(cox_p, 4)
+)
+
+knitr::kable(
+  cox_results,
+  caption = "Unadjusted Cox proportional hazards model"
+)
+```
+
+The estimated hazard ratio for the test treatment compared with standard treatment is **`r round(hr, 2)`**, with a 95% confidence interval from **`r round(lower_ci, 2)` to `r round(upper_ci, 2)`**.
+
+The corresponding p-value is **`r round(cox_p, 4)`**.
+
+
+# Proportional Hazards Assumption
+
+The Cox model assumes that the hazard ratio between treatment groups remains approximately constant over time.
+
+This assumption is evaluated using Schoenfeld residuals.
+
+```{r}
+#============================================================
+#STEP 11 - CHECK PROPORTIONAL HAZARDS ASSUMPTION
+#============================================================
+
+ph_test <- cox.zph(
+  cox_model
+)
+
+ph_test
+```
+
+```{r}
+#============================================================
+#STEP 11B - PLOT PROPORTIONAL HAZARDS DIAGNOSTIC
+#============================================================
+
+plot(
+  ph_test,
+  main = "Schoenfeld Residual Diagnostic"
+)
+```
+
+A small p-value may indicate evidence against the proportional hazards assumption.
+
+
+# Adjusted Cox Model
+
+A multivariable Cox proportional hazards model is fitted to evaluate the treatment effect while accounting for additional patient characteristics.
+
+The model adjusts for:
+
+- Age
+- Karnofsky performance score
+- Cancer cell type
+- Time since diagnosis
+- Prior therapy
+
+```{r}
+#============================================================
+#STEP 12 - FIT ADJUSTED COX MODEL
+#============================================================
+
+adjusted_cox <- coxph(
+  Surv(time, event) ~
+    treatment +
+    age +
+    karno +
+    celltype +
+    diagtime +
+    prior_therapy,
+  data = veteran_data
+)
+
+summary(adjusted_cox)
+```
+
+
+# Adjusted Model Diagnostics
+
+The proportional hazards assumption is also evaluated for the adjusted model.
+
+```{r}
+#============================================================
+#STEP 13 - CHECK ADJUSTED MODEL ASSUMPTION
+#============================================================
+
+adjusted_ph_test <- cox.zph(
+  adjusted_cox
+)
+
+adjusted_ph_test
+```
+
+
+# Conclusion
+
+This project demonstrates a standard survival analysis workflow using clinical trial data in R.
+
+The analysis included:
+
+1. Data preparation and descriptive analysis
+2. Kaplan-Meier survival estimation
+3. Log-rank testing
+4. Cox proportional hazards regression
+5. Hazard ratio estimation
+6. Model diagnostics
+7. Multivariable adjustment
+
+These methods are commonly used in clinical research and pharmaceutical biostatistics when analyzing time-to-event outcomes.
+
+The project also demonstrates the importance of evaluating model assumptions rather than relying only on estimated treatment effects and p-values.
+
+
+# Reproducibility
+
+```{r}
+#============================================================
+#SESSION INFORMATION
+#============================================================
+
+sessionInfo()
+```

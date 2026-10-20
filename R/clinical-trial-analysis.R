@@ -1,4 +1,3 @@
-#===============================================================================
 install.packages("survival")   #only if needed
 library(survival)
 
